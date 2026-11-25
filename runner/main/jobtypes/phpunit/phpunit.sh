@@ -167,12 +167,6 @@ function phpunit_setup_normal() {
     echo "============================================================================"
     local initcmd
     phpunit_initcmd initcmd # By nameref.
-    if [[ ${PHPUNIT_PARALLEL} -gt 1 ]]; then
-        # Each parallel process uses its own dataroot (phpunit_dataroot + process number), next to the main one.
-        # www-data cannot create them in /var/www, so create them here.
-        docker exec -u root "${WEBSERVER}" bash -c \
-            "for i in \$(seq 1 ${PHPUNIT_PARALLEL}); do mkdir -p /var/www/phpunitdata\${i} && chown www-data:www-data /var/www/phpunitdata\${i}; done"
-    fi
     docker exec -t -u www-data "${WEBSERVER}" "${initcmd[@]}"
     echo "============================================================================"
     echo ">>> stopsection <<<"
