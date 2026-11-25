@@ -66,6 +66,7 @@ function phpunit_to_summary() {
     echo "== PHPUNIT_FILTER: ${PHPUNIT_FILTER}"
     echo "== PHPUNIT_TESTSUITE: ${PHPUNIT_TESTSUITE}"
     echo "== PHPUNIT_ARGS: ${PHPUNIT_ARGS}"
+    echo "== PHPUNIT_PARALLEL: ${PHPUNIT_PARALLEL}"
     echo "== MOODLE_CONFIG: ${MOODLE_CONFIG}"
     echo "== PHPWORKINGDIR: ${PHPWORKINGDIR}"
     echo "== COMPOSERINSTALL: ${COMPOSERINSTALL}"
@@ -82,6 +83,7 @@ function phpunit_env() {
         PHPUNIT_FILTER
         PHPUNIT_TESTSUITE
         PHPUNIT_ARGS
+        PHPUNIT_PARALLEL
         EXITCODE
     )
     echo "${env[@]}"
@@ -130,6 +132,12 @@ function phpunit_config() {
     PHPUNIT_FILTER="${PHPUNIT_FILTER:-}"
     PHPUNIT_TESTSUITE="${PHPUNIT_TESTSUITE:-}"
     PHPUNIT_ARGS="${PHPUNIT_ARGS:-}"
+    # TEMPORARY (performance testing): hardcoded default, override with PHPUNIT_PARALLEL=1 for a single process.
+    PHPUNIT_PARALLEL="${PHPUNIT_PARALLEL:-5}"
+    if [[ ! ${PHPUNIT_PARALLEL} =~ ^[0-9]+$ ]] || [[ ${PHPUNIT_PARALLEL} -eq 0 ]]; then
+        print_warning "PHPUNIT_PARALLEL is not a number or it's 0, setting it to 1."
+        PHPUNIT_PARALLEL=1
+    fi
     EXITCODE=0
 
     # If GOOD_COMMIT and BAD_COMMIT are set, it means that we are going to run a bisect
@@ -138,6 +146,7 @@ function phpunit_config() {
         FULLGIT="yes"
         # Also, we don't want to allow repetitions in the bisect session.
         RUNCOUNT=1
+        PHPUNIT_PARALLEL=1
     fi
 }
 
@@ -170,6 +179,9 @@ function phpunit_initcmd() {
         php
         ${PUBLICROOT}admin/tool/phpunit/cli/init.php
     )
+    if [[ ${PHPUNIT_PARALLEL} -gt 1 ]]; then
+        cmd+=(--parallel="${PHPUNIT_PARALLEL}")
+    fi
 }
 
 # PHPUnit job type run.
@@ -275,9 +287,13 @@ function phpunit_run_bisect() {
 # Returns (by nameref) an array with the command needed to run the PHPUnit tests.
 function phpunit_runcmd() {
     local -n cmd=$1
-    cmd=(
-        php
-        vendor/bin/phpunit
+    if [[ ${PHPUNIT_PARALLEL} -gt 1 ]]; then
+        # run.php runs the tests in parallel (ParaTest) as far as the site was initialised with --parallel.
+        cmd=(php ${PUBLICROOT}admin/tool/phpunit/cli/run.php)
+    else
+        cmd=(php vendor/bin/phpunit)
+    fi
+    cmd+=(
         --disallow-test-output
         --fail-on-risky
         --log-junit /shared/log.junit
