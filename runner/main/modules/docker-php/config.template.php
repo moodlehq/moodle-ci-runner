@@ -146,10 +146,13 @@ if (!empty(getenv('EXTTESTURL'))) {
     define('TEST_EXTERNAL_FILES_HTTPS_URL', getenv('EXTTESTURL'));
 }
 
+// The mock servers keep a separate state for each hash. Parallel PHPUnit processes (ParaTest sets TEST_TOKEN)
+// share the same wwwroot, so add the process number to get a different state for each of them.
+$mockprocess = (string) getenv('TEST_TOKEN');
 if (property_exists($CFG, 'behat_wwwroot')) {
-    $mockhash = sha1($CFG->behat_wwwroot);
+    $mockhash = sha1($CFG->behat_wwwroot . $mockprocess);
 } else {
-    $mockhash = sha1($CFG->wwwroot);
+    $mockhash = sha1($CFG->wwwroot . $mockprocess);
 }
 
 if (!empty(getenv('BBBMOCKURL'))) {
