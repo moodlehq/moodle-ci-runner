@@ -95,7 +95,7 @@ function jest_setup() {
     echo
     echo ">>> startsection Initialising Jest environment at $(date) <<<"
     echo "============================================================================"
-    docker exec -t "${NODESERVER}" npm install
+    docker exec "${NODESERVER}" npm install
     echo "============================================================================"
     echo ">>> stopsection <<<"
 }
@@ -113,7 +113,7 @@ function jest_run() {
     echo "Running: ${runcmd[*]}"
     echo
 
-    docker exec -t "${NODESERVER}" "${runcmd[@]}"
+    docker exec "${NODESERVER}" "${runcmd[@]}"
     EXITCODE=$?
 
     echo "============================================================================"
