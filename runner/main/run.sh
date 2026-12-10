@@ -58,8 +58,29 @@ else
     COMPOSERINSTALL=0
 fi
 
+# Job type to run (from "jobtypes" directory).
+# BC compatibility with old phpunit and behat variable names.
+JOBTYPE="${JOBTYPE:-${TESTTORUN:-phpunit}}"
+
+# Ensure that the job type is valid.
+if [[ ! -f ${BASEDIR}"/jobtypes/"${JOBTYPE}/${JOBTYPE}.sh ]]; then
+  exit_error "Invalid jobtype: ${JOBTYPE}"
+fi
+
+# Jobs that don't test a Moodle checkout (they get the code themselves) define <jobtype>_needs_codedir returning 1.
+# shellcheck source=jobtypes/phpunit/phpunit.sh # (so we have a reliable job type for other checks)
+source "${BASEDIR}/jobtypes/${JOBTYPE}/${JOBTYPE}.sh"
+NEEDS_CODEDIR=1
+if declare -F "${JOBTYPE}_needs_codedir" > /dev/null && ! "${JOBTYPE}_needs_codedir"; then
+    NEEDS_CODEDIR=0
+fi
+
 # Base directory where the code is located.
-CODEDIR="${CODEDIR:-${WORKSPACE}/moodle}"
+if [[ "${NEEDS_CODEDIR}" -eq 1 ]]; then
+    CODEDIR="${CODEDIR:-${WORKSPACE}/moodle}"
+else
+    CODEDIR="${CODEDIR:-${WORKSPACE}}"
+fi
 APACHE_DOCUMENT_ROOT="${APACHE_DOCUMENT_ROOT:-/var/www/html}"
 PUBLICROOT="${PUBLICROOT:-}"
 
@@ -69,7 +90,7 @@ PHPWORKINGDIR="${PHPWORKINGDIR:-}"
 
 if [[ "${COMPOSERINSTALL}" -eq 0 ]]; then
     PHPWORKINGDIR="${PHPWORKINGDIR:-/var/www/html}"
-    if [[ -d "${CODEDIR}/public" ]]; then
+    if [[ "${NEEDS_CODEDIR}" -eq 1 ]] && [[ -d "${CODEDIR}/public" ]]; then
         PUBLICROOT="public/"
         APACHE_DOCUMENT_ROOT="/var/www/html/public"
     fi
@@ -79,8 +100,8 @@ else
     APACHE_DOCUMENT_ROOT="${PHPWORKINGDIR}/moodle/public"
 fi
 
-# Fail if CODEDIR does not exist.
-if [[ ! -d ${CODEDIR} ]]; then
+# Fail if CODEDIR does not exist (and the job needs it).
+if [[ "${NEEDS_CODEDIR}" -eq 1 ]] && [[ ! -d ${CODEDIR} ]]; then
     exit_error "CODEDIR directory does not exist: ${CODEDIR}"
 fi
 
@@ -102,17 +123,9 @@ chmod -R g+sw,a+sw "${SHAREDDIR}"
 # UUID to be used as suffix for the containers and other stuff.
 UUID=$(uuid | sha1sum | awk '{print $1}' | head -c 16)
 
-# Job type to run (from "jobtypes" directory).
-# BC compatibility with old phpunit and behat variable names.
 # TODO: Remove this once all the uses in CI are updated to use the new ones.
-JOBTYPE="${JOBTYPE:-${TESTTORUN:-phpunit}}"
 if [[ -n ${TESTTORUN:-} ]]; then
     print_warning "TESTTORUN variable is deprecated, use JOBTYPE instead."
-fi
-
-# Ensure that the job type is valid.
-if [[ ! -f ${BASEDIR}"/jobtypes/"${JOBTYPE}/${JOBTYPE}.sh ]]; then
-  exit_error "Invalid jobtype: ${JOBTYPE}"
 fi
 
 # Some jobs may need to have a working, complete git repository,
