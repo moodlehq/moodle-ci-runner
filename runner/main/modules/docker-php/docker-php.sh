@@ -42,6 +42,9 @@ function docker-php_config() {
     PHP_VERSION="${PHP_VERSION:-8.3}"
     DOCKER_PHP="${DOCKER_PHP:-moodlehq/moodle-php-apache:${PHP_VERSION}}"
     WEBSERVER=webserver"${UUID}"
+
+    # Extra docker run arguments (e.g. bind mounts, as "-v" "src:dest:ro") that jobs can append to in their _config.
+    DOCKER_PHP_MOUNTS=()
 }
 
 # Docker module setup, start the PHP webserver container.
@@ -59,6 +62,7 @@ function docker-php_setup() {
       -v "${COMPOSERCACHE}:/var/www/.composer:rw" \
       -v "${SHAREDDIR}":/shared \
       -v "${BASEDIR}/modules/docker-php/entrypoint":/docker-entrypoint.d \
+      ${DOCKER_PHP_MOUNTS[@]+"${DOCKER_PHP_MOUNTS[@]}"} \
       "${DOCKER_PHP}"
 
     # Ensure that the whole .composer directory is writable to all (www-data needs to write there).
