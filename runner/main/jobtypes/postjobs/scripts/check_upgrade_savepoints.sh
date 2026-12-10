@@ -23,6 +23,7 @@
 # Check upgrade savepoints script variables to go to the env file.
 function postjobs_check_upgrade_savepoints_to_env_file() {
     local env=(
+        phpcmd
         gitdir
         gitbranch
     )
@@ -31,6 +32,7 @@ function postjobs_check_upgrade_savepoints_to_env_file() {
 
 # Check upgrade savepoints script output to be added to the summary.
 function postjobs_check_upgrade_savepoints_to_summary() {
+    echo "== phpcmd: ${phpcmd}"
     echo "== gitdir: ${gitdir}"
     echo "== gitbranch: ${gitbranch}"
 }
@@ -38,6 +40,7 @@ function postjobs_check_upgrade_savepoints_to_summary() {
 # Check upgrade savepoints script config function.
 function postjobs_check_upgrade_savepoints_config() {
     # Create all the env variables needed for the script.
+    phpcmd=php
     gitdir="/var/www/html"
     gitbranch="${GIT_BRANCH}"
 }
