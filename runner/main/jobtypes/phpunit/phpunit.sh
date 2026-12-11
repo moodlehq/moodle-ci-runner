@@ -133,7 +133,7 @@ function phpunit_config() {
     PHPUNIT_TESTSUITE="${PHPUNIT_TESTSUITE:-}"
     PHPUNIT_ARGS="${PHPUNIT_ARGS:-}"
     # TEMPORARY (performance testing): hardcoded default, override with PHPUNIT_PARALLEL=1 for a single process.
-    PHPUNIT_PARALLEL="${PHPUNIT_PARALLEL:-8}"
+    PHPUNIT_PARALLEL="${PHPUNIT_PARALLEL:-5}"
     if [[ ! ${PHPUNIT_PARALLEL} =~ ^[0-9]+$ ]] || [[ ${PHPUNIT_PARALLEL} -eq 0 ]]; then
         print_warning "PHPUNIT_PARALLEL is not a number or it's 0, setting it to 1."
         PHPUNIT_PARALLEL=1
