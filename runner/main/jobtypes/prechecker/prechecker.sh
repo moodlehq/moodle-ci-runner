@@ -146,6 +146,15 @@ function prechecker_setup() {
     docker exec -u www-data -e HOME="${PRECHECKER_HOME}" "${WEBSERVER}" bash -c \
         'git config --global --add safe.directory "*" && git config --global user.email precheck@moodle.invalid && git config --global user.name precheck'
 
+    echo "== Installing moodle-cs globally."
+    docker exec -u www-data -e HOME="${PRECHECKER_HOME}" \
+        -e COMPOSER_HOME="${PRECHECKER_HOME}/composer" \
+        -e COMPOSER_CACHE_DIR=/var/www/.composer "${WEBSERVER}" \
+        bash -e -c '
+            composer config --global --no-interaction allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
+            composer global require --no-interaction --no-progress --prefer-dist moodlehq/moodle-cs
+        '
+
     if [[ "${PRECHECKER_INSTALL_DEPENDENCIES:-0}" == 1 ]]; then
         echo "== Installing local_ci Composer dependencies in an isolated container copy."
         git -C "${LOCAL_CI_PATH}" ls-files -z --cached --others --exclude-standard > "${SHAREDDIR}/prechecker-local-ci-files"
@@ -216,7 +225,8 @@ function prechecker_run() {
     echo "============================================================================"
 
     # Variables are passed by name (-e VAR) so secrets (githuboauthtoken) don't show in the logs.
-    local envopts=(-e "HOME=${PRECHECKER_HOME}" -e "WORKSPACE=${PRECHECKER_CHECKDIR}" \
+    local envopts=(-e "HOME=${PRECHECKER_HOME}" -e "COMPOSER_HOME=${PRECHECKER_HOME}/composer" \
+        -e "WORKSPACE=${PRECHECKER_CHECKDIR}" \
         -e phpcmd=php -e gitcmd=git -e LOCAL_CI_TESTS_RUNNING=1)
     local input
     for input in "${PRECHECKER_REQUIRED_INPUTS[@]}" "${PRECHECKER_OPTIONAL_INPUTS[@]}" githuboauthtoken; do
