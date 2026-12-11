@@ -58,8 +58,16 @@ else
     COMPOSERINSTALL=0
 fi
 
+# Job type to run (from "jobtypes" directory).
+# BC compatibility with old phpunit and behat variable names.
+JOBTYPE="${JOBTYPE:-${TESTTORUN:-phpunit}}"
+
 # Base directory where the code is located.
-CODEDIR="${CODEDIR:-${WORKSPACE}/moodle}"
+if [[ "${JOBTYPE}" == "prechecker" ]]; then
+    CODEDIR="${CODEDIR:-${WORKSPACE}}"
+else
+    CODEDIR="${CODEDIR:-${WORKSPACE}/moodle}"
+fi
 APACHE_DOCUMENT_ROOT="${APACHE_DOCUMENT_ROOT:-/var/www/html}"
 PUBLICROOT="${PUBLICROOT:-}"
 
@@ -69,7 +77,7 @@ PHPWORKINGDIR="${PHPWORKINGDIR:-}"
 
 if [[ "${COMPOSERINSTALL}" -eq 0 ]]; then
     PHPWORKINGDIR="${PHPWORKINGDIR:-/var/www/html}"
-    if [[ -d "${CODEDIR}/public" ]]; then
+    if [[ "${JOBTYPE}" != "prechecker" ]] && [[ -d "${CODEDIR}/public" ]]; then
         PUBLICROOT="public/"
         APACHE_DOCUMENT_ROOT="/var/www/html/public"
     fi
@@ -79,8 +87,8 @@ else
     APACHE_DOCUMENT_ROOT="${PHPWORKINGDIR}/moodle/public"
 fi
 
-# Fail if CODEDIR does not exist.
-if [[ ! -d ${CODEDIR} ]]; then
+# The prechecker obtains the candidate itself and does not use CODEDIR.
+if [[ "${JOBTYPE}" != "prechecker" ]] && [[ ! -d ${CODEDIR} ]]; then
     exit_error "CODEDIR directory does not exist: ${CODEDIR}"
 fi
 
@@ -102,10 +110,7 @@ chmod -R g+sw,a+sw "${SHAREDDIR}"
 # UUID to be used as suffix for the containers and other stuff.
 UUID=$(uuid | sha1sum | awk '{print $1}' | head -c 16)
 
-# Job type to run (from "jobtypes" directory).
-# BC compatibility with old phpunit and behat variable names.
 # TODO: Remove this once all the uses in CI are updated to use the new ones.
-JOBTYPE="${JOBTYPE:-${TESTTORUN:-phpunit}}"
 if [[ -n ${TESTTORUN:-} ]]; then
     print_warning "TESTTORUN variable is deprecated, use JOBTYPE instead."
 fi
