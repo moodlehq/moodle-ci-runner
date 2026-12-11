@@ -239,8 +239,10 @@ function phpunit_run_normal() {
 function phpunit_monitor_start() {
     PHPUNIT_MONITOR_LOG="${SHAREDDIR}/phpunit-monitor.log"
     (
+        # The runner uses errexit and pipefail, a failing sample must not stop the sampling.
+        set +e +o pipefail
         echo "nproc: $(nproc), $(uptime)"
-        vmstat 1 1 2> /dev/null | head -2
+        echo "vmstat columns: $(vmstat 2> /dev/null | sed -n 2p)"
         while true; do
             echo "--- $(date +%T) loadavg: $(cut -d' ' -f1-3 /proc/loadavg)"
             echo "psi cpu: $(sed -n 1p /proc/pressure/cpu 2> /dev/null)"
