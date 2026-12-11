@@ -40,8 +40,9 @@ PRECHECKER_CHECKDIR="${PRECHECKER_HOME}/workspace"
 PRECHECKER_REQUIRED_INPUTS=(remote branch integrateto issue)
 
 # Inputs of remote_branch_checker.sh that are optional.
+# (pushremote is deliberately not here: the push is done from the host, so the container never needs credentials).
 PRECHECKER_OPTIONAL_INPUTS=(
-    filtering format rebasewarn rebaseerror maxcommitswarn maxcommitserror pushremote
+    filtering format rebasewarn rebaseerror maxcommitswarn maxcommitserror
 )
 
 # Prechecker needed variables to go to the env file.
@@ -252,6 +253,45 @@ function prechecker_install_database() {
     fi
 }
 
+# Push the precheck branch (the candidate merged into the base) to pushremote, for inspection.
+# This runs on the host (the Jenkins agent), so it uses the agent's own git/ssh configuration, never the container's.
+# The branch is named like the checker used to: <issue>-<integrateto>-<base short sha>-<candidate short sha>.
+function prechecker_push_branch() {
+    if [[ -z "${pushremote}" ]]; then
+        return 0
+    fi
+
+    local precheckbranch="${integrateto}_precheck"
+    local gitexec=(docker exec -u www-data -e HOME="${PRECHECKER_HOME}" -w "${PRECHECKER_CHECKDIR}" "${WEBSERVER}" git)
+
+    # Nothing to push when the merge did not happen (the candidate isn't in the precheck branch).
+    if ! "${gitexec[@]}" merge-base --is-ancestor FETCH_HEAD "${precheckbranch}" 2> /dev/null; then
+        echo "== The branch was not merged, not pushing to ${pushremote}."
+        return 0
+    fi
+
+    # The branch is created from the base, so the oldest entry of its reflog is the base commit.
+    local base candidate
+    base="$("${gitexec[@]}" reflog show --format=%H "${precheckbranch}" 2> /dev/null | tail -n 1 | cut -c1-16)"
+    candidate="$("${gitexec[@]}" rev-parse --short=16 FETCH_HEAD 2> /dev/null)"
+    if [[ -z "${base}" ]] || [[ -z "${candidate}" ]]; then
+        print_warning "Could not work out the name of the branch to push to ${pushremote}."
+        return 0
+    fi
+    local pushbranch="${issue}-${integrateto}-${base}-${candidate}"
+
+    echo "== Pushing ${precheckbranch} to ${pushremote} as ${pushbranch}."
+    local tmpdir
+    tmpdir="$(mktemp -d)"
+    if docker cp "${WEBSERVER}":"${PRECHECKER_CHECKDIR}/.git" "${tmpdir}/precheck.git" &&
+        git --git-dir="${tmpdir}/precheck.git" push --force "${pushremote}" "${precheckbranch}:refs/heads/${pushbranch}"; then
+        :
+    else
+        print_warning "Could not push ${pushbranch} to ${pushremote}."
+    fi
+    rm -rf "${tmpdir}"
+}
+
 # Prechecker job type run.
 function prechecker_run() {
     echo
@@ -279,6 +319,8 @@ function prechecker_run() {
         echo "git operation failed (exit 128), retrying once in 30s"
         sleep 30
     done
+
+    prechecker_push_branch
 
     echo "============================================================================"
     echo ">>> stopsection <<<"
