@@ -138,6 +138,14 @@ function phpunit_config() {
         print_warning "PHPUNIT_PARALLEL is not a number or it's 0, setting it to 1."
         PHPUNIT_PARALLEL=1
     fi
+    # TEMPORARY (performance testing): keep the data directory and /tmp of the tests in memory, set PHPUNIT_TMPFS=0 to disable.
+    PHPUNIT_TMPFS="${PHPUNIT_TMPFS:-1}"
+    if [[ ${PHPUNIT_TMPFS} -eq 1 ]]; then
+        DOCKER_PHP_MOUNTS+=(
+            --tmpfs "/var/www/phpunitdata:rw,mode=1777,size=1g"
+            --tmpfs "/tmp:rw,mode=1777,size=1g"
+        )
+    fi
     EXITCODE=0
 
     # If GOOD_COMMIT and BAD_COMMIT are set, it means that we are going to run a bisect
@@ -167,6 +175,7 @@ function phpunit_setup_normal() {
     echo "============================================================================"
     local initcmd
     phpunit_initcmd initcmd # By nameref.
+    phpunit_monitor_start
     docker exec -t -u www-data "${WEBSERVER}" "${initcmd[@]}"
     echo "============================================================================"
     echo ">>> stopsection <<<"
@@ -223,6 +232,38 @@ function phpunit_run_normal() {
 
     echo "============================================================================"
     echo ">>> stopsection <<<"
+    phpunit_monitor_stop
+}
+
+# TEMPORARY (performance testing): sample the load of the host while the PHPUnit site is initialised and the tests run.
+function phpunit_monitor_start() {
+    PHPUNIT_MONITOR_LOG="${SHAREDDIR}/phpunit-monitor.log"
+    (
+        echo "nproc: $(nproc), $(uptime)"
+        vmstat 1 1 2> /dev/null | head -2
+        while true; do
+            echo "--- $(date +%T) loadavg: $(cut -d' ' -f1-3 /proc/loadavg)"
+            echo "psi cpu: $(sed -n 1p /proc/pressure/cpu 2> /dev/null)"
+            echo "psi io: $(sed -n 1p /proc/pressure/io 2> /dev/null)"
+            echo "psi io full: $(sed -n 2p /proc/pressure/io 2> /dev/null)"
+            echo "vmstat: $(vmstat 1 2 2> /dev/null | tail -1)"
+            docker stats --no-stream --format '{{.Name}} cpu: {{.CPUPerc}} mem: {{.MemUsage}} blockio: {{.BlockIO}}' 2> /dev/null
+            sleep 15
+        done
+    ) > "${PHPUNIT_MONITOR_LOG}" 2>&1 &
+    PHPUNIT_MONITOR_PID=$!
+}
+
+# TEMPORARY (performance testing): stop sampling and show what was collected.
+function phpunit_monitor_stop() {
+    [[ -n "${PHPUNIT_MONITOR_PID:-}" ]] || return 0
+    pkill -P "${PHPUNIT_MONITOR_PID}" 2> /dev/null
+    kill "${PHPUNIT_MONITOR_PID}" 2> /dev/null
+    echo
+    echo ">>> startsection PHPUnit host monitor <<<"
+    cat "${PHPUNIT_MONITOR_LOG}"
+    echo ">>> stopsection <<<"
+    PHPUNIT_MONITOR_PID=""
 }
 
 # PHPUnit job tye run for bisect mode.
