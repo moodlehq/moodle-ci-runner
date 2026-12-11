@@ -31,6 +31,9 @@ PRECHECKER_HOME=/tmp/precheck-home
 # The checker removes and clones it, so it's created by the checker itself inside the writable home.
 PRECHECKER_CHECKDIR="${PRECHECKER_HOME}/workspace"
 
+# Read-only reference repository, when supplied by the worker.
+PRECHECKER_REFERENCE_DIR=/tmp/precheck-reference
+
 # Path to the local_ci checker inside the container.
 PRECHECKER_CI_DIR="${PRECHECKER_SITEROOT}/local/ci"
 
@@ -58,6 +61,7 @@ function prechecker_to_summary() {
 function prechecker_env() {
     env=(
         PRECHECKER_IMAGE
+        PRECHECKER_REFERENCE_PATH
         remote
         branch
         integrateto
@@ -129,6 +133,18 @@ function prechecker_config() {
     DOCKER_PHP_MOUNTS+=(
         -v "${LOCAL_CI_PATH}:${PRECHECKER_SITEROOT}/local/ci:ro"
     )
+    if [[ -n "${PRECHECKER_REFERENCE_PATH}" ]]; then
+        if [[ -d "${PRECHECKER_REFERENCE_PATH}" ]] &&
+            git -C "${PRECHECKER_REFERENCE_PATH}" rev-parse --git-dir > /dev/null 2>&1; then
+            PRECHECKER_REFERENCE_PATH="$(cd "${PRECHECKER_REFERENCE_PATH}" && pwd -P)"
+            DOCKER_PHP_MOUNTS+=(
+                -v "${PRECHECKER_REFERENCE_PATH}:${PRECHECKER_REFERENCE_DIR}:ro"
+            )
+        else
+            print_warning "Moodle reference repository is unavailable; the checker will clone normally."
+            PRECHECKER_REFERENCE_PATH=""
+        fi
+    fi
 }
 
 # Prechecker job type setup.
@@ -145,6 +161,16 @@ function prechecker_setup() {
     docker exec "${WEBSERVER}" install -d -o www-data -g www-data "${PRECHECKER_HOME}"
     docker exec -u www-data -e HOME="${PRECHECKER_HOME}" "${WEBSERVER}" bash -c \
         'git config --global --add safe.directory "*" && git config --global user.email precheck@moodle.invalid && git config --global user.name precheck'
+
+    if [[ -n "${PRECHECKER_REFERENCE_PATH}" ]]; then
+        echo "== Cloning Moodle using the worker reference repository."
+        if ! docker exec -u www-data -e HOME="${PRECHECKER_HOME}" "${WEBSERVER}" \
+            git clone -q --reference "${PRECHECKER_REFERENCE_DIR}" --dissociate \
+            https://github.com/moodle/moodle.git "${PRECHECKER_CHECKDIR}"; then
+            print_warning "Reference clone failed; the checker will clone normally."
+            docker exec -u www-data "${WEBSERVER}" rm -rf -- "${PRECHECKER_CHECKDIR}"
+        fi
+    fi
 
     echo "== Installing moodle-cs globally."
     docker exec -u www-data -e HOME="${PRECHECKER_HOME}" \
