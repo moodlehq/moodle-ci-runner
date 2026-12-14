@@ -51,6 +51,30 @@ setup() {
     DOCKER_PHP_MOUNTS=()
 }
 
+# Stub docker so that the "container" checkout is the given repository and PRECHECKER_HOME is a host directory.
+prechecker_fake_container() {
+    FAKE_CONTAINER_REPO="$1"
+    PRECHECKER_HOME="${BATS_TEST_TMPDIR}/container-home"
+    mkdir -p "${PRECHECKER_HOME}"
+    docker() {
+        if [[ "$1" == cp ]]; then
+            cp "${2#*:}" "$3"
+            return
+        fi
+        local args=("$@") i
+        for i in "${!args[@]}"; do
+            if [[ "${args[$i]}" == git ]]; then
+                git -C "${FAKE_CONTAINER_REPO}" "${args[@]:$((i + 1))}"
+                return
+            fi
+        done
+        # docker exec <container> rm -f -- <file>
+        if [[ "${args[*]}" == *" rm -f -- "* ]]; then
+            rm -f -- "${args[-1]}"
+        fi
+    }
+}
+
 @test "required checker inputs must be nonempty" {
     local name
     for name in remote branch integrateto issue; do
@@ -72,7 +96,7 @@ setup() {
 @test "local_ci must contain the checker and either installed dependencies or composer.json" {
     run prechecker_check
     assert_success
-    prechecker_check
+    prechecker_config
     assert_equal "${PRECHECKER_INSTALL_DEPENDENCIES}" 1
 
     rm "${LOCAL_CI_PATH}/composer.json"
@@ -82,13 +106,41 @@ setup() {
 
     mkdir -p "${LOCAL_CI_PATH}/vendor/bin"
     touch "${LOCAL_CI_PATH}/vendor/bin/phpcs" "${LOCAL_CI_PATH}/vendor/autoload.php"
-    prechecker_check
+    run prechecker_check
+    assert_success
+    prechecker_config
     assert_equal "${PRECHECKER_INSTALL_DEPENDENCIES}" 0
 
     LOCAL_CI_PATH="${BATS_TEST_TMPDIR}"
     run prechecker_check
     assert_failure
     assert_output --partial 'valid moodle-local_ci checkout'
+}
+
+@test "inputs used in the pushed branch name and push command are validated" {
+    local value
+    for value in 'MDL-1 2' 'MDL-1;id' '../MDL-1' '-MDL-1'; do
+        issue="${value}"
+        run prechecker_check
+        assert_failure
+        assert_output --partial 'issue contains invalid characters'
+    done
+    issue=MDL-12345
+
+    integrateto='main:refs/heads/x'
+    run prechecker_check
+    assert_failure
+    assert_output --partial 'integrateto contains invalid characters'
+    integrateto=MOODLE_503_STABLE
+
+    pushremote='--upload-pack=touch /tmp/x'
+    run prechecker_check
+    assert_failure
+    assert_output --partial 'pushremote must be a git remote'
+
+    pushremote=git@git.in.moodle.com:integration/prechecker.git
+    run prechecker_check
+    assert_success
 }
 
 @test "configuration mounts local_ci and a valid reference read-only" {
@@ -122,6 +174,7 @@ setup() {
     assert_equal "${PRECHECKER_REFERENCE_PATH}" ''
     assert_equal "${#DOCKER_PHP_MOUNTS[@]}" 2
     assert_equal "${NODE_VERSION}" 24
+    assert_equal "${PRECHECKER_MOODLE_REPOSITORY}" https://github.com/moodle/moodle.git
 }
 
 @test "setup falls back after reference clone failure and isolates missing dependencies" {
@@ -149,7 +202,7 @@ setup() {
 
     prechecker_setup
     assert_equal "${PRECHECKER_CI_DIR}" /var/www/html/local/ci
-    run grep -E 'git clone|composer install' "${BATS_TEST_TMPDIR}/docker.log"
+    run grep -E 'git clone|composer' "${BATS_TEST_TMPDIR}/docker.log"
     assert_failure
 }
 
@@ -169,6 +222,7 @@ setup() {
     assert_output --partial '<-e> <integrateto>'
     assert_output --partial '<-e> <filtering>'
     assert_output --partial '<-e> <githuboauthtoken>'
+    assert_output --partial '<-e> <phpcmd=php -d memory_limit=-1>'
     assert_output --partial 'push attempted'
     refute_output --partial '<-e> <pushremote>'
     refute_output --partial 'secret-token'
@@ -176,6 +230,8 @@ setup() {
 
 @test "checker retries git failures once but not other failures" {
     docker() {
+        # Only count the checker runs (not the other docker calls, like printing errors.txt before the retry).
+        [[ "$*" == *remote_branch_checker.sh* ]] || return 0
         echo call >> "${BATS_TEST_TMPDIR}/calls"
         return "${DOCKER_RESULT}"
     }
@@ -212,7 +268,8 @@ setup() {
     local fixture="${BATS_TEST_TMPDIR}/runner"
     mkdir -p "${fixture}/jobtypes/prechecker" "${fixture}/jobtypes/phpunit" "${fixture}/bin" "${WORKSPACE}/public"
     cp "${BASEDIR}/run.sh" "${fixture}/run.sh"
-    touch "${fixture}/jobtypes/prechecker/prechecker.sh" "${fixture}/jobtypes/phpunit/phpunit.sh"
+    touch "${fixture}/jobtypes/phpunit/phpunit.sh"
+    echo 'prechecker_needs_codedir() { return 1; }' > "${fixture}/jobtypes/prechecker/prechecker.sh"
     cat > "${fixture}/lib.sh" <<'EOF'
 verify_utilities() { :; }
 trap_exit() { :; }
@@ -273,20 +330,49 @@ EOF
     git -C "${repo}" merge -q --no-ff FETCH_HEAD -m merge
     git init -q --bare "${target}"
     pushremote="${target}"
+    prechecker_fake_container "${repo}"
 
-    docker() {
-        if [[ "$1" == cp ]]; then
-            cp -R "${repo}/.git" "$3"
-        else
-            while [[ "$1" != git ]]; do shift; done
-            shift
-            git -C "${repo}" "$@"
-        fi
-    }
-
-    prechecker_push_branch
+    run prechecker_push_branch
+    assert_success
+    refute_output --partial 'Could not push'
     assert_equal "$(git --git-dir="${target}" rev-parse "refs/heads/${issue}-${integrateto}-${base}-${candidate}")" \
         "$(git -C "${repo}" rev-parse HEAD)"
+    # The bundle is removed from the container afterwards.
+    assert [ ! -e "${PRECHECKER_HOME}/precheck.bundle" ]
+}
+
+@test "host-side push ignores hooks and config planted in the checked repository" {
+    local repo="${BATS_TEST_TMPDIR}/candidate"
+    local target="${BATS_TEST_TMPDIR}/target.git"
+    local marker="${BATS_TEST_TMPDIR}/pwned"
+    git init -q "${repo}"
+    git -C "${repo}" config user.name Tester
+    git -C "${repo}" config user.email test@example.invalid
+    git -C "${repo}" commit -q --allow-empty -m base
+    local base
+    base="$(git -C "${repo}" rev-parse HEAD)"
+    git -C "${repo}" checkout -qb candidate
+    git -C "${repo}" commit -q --allow-empty -m candidate
+    git -C "${repo}" checkout -qb "${integrateto}_precheck" "${base}"
+    git -C "${repo}" fetch -q . candidate
+    git -C "${repo}" merge -q --no-ff FETCH_HEAD -m merge
+    git init -q --bare "${target}"
+    pushremote="${target}"
+
+    # What a malicious candidate could leave behind in the container's repository.
+    local hook
+    mkdir -p "${repo}/.git/evil-hooks"
+    for hook in "${repo}/.git/hooks/pre-push" "${repo}/.git/evil-hooks/pre-push"; do
+        printf '#!/bin/sh\ntouch "%s"\n' "${marker}" > "${hook}"
+        chmod +x "${hook}"
+    done
+    git -C "${repo}" config core.hooksPath "${repo}/.git/evil-hooks"
+    prechecker_fake_container "${repo}"
+
+    run prechecker_push_branch
+    assert_success
+    refute_output --partial 'Could not push'
+    assert [ ! -e "${marker}" ]
 }
 
 @test "push is skipped if the candidate was not merged" {
