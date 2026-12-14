@@ -17,9 +17,8 @@
 
 # Prechecker job type functions.
 #
-# Runs local_ci's remote_branch_checker.sh against a remote branch in the prechecker image.
-# The local_ci checkout is mounted read-only. Moodlecheck is skipped using local_ci's
-# existing test flag, so no installed Moodle site is needed.
+# Runs local_ci's remote_branch_checker.sh against a remote branch in the PHP image.
+# The local_ci checkout is mounted read-only.
 
 # Working directory within the PHP container.
 PRECHECKER_SITEROOT=/var/www/html
@@ -34,6 +33,9 @@ PRECHECKER_CHECKDIR="${PRECHECKER_HOME}/workspace"
 # Read-only reference repository, when supplied by the worker.
 PRECHECKER_REFERENCE_DIR=/tmp/precheck-reference
 
+# Moodle repository cloned when a reference repository is available (local_ci clones this same one otherwise).
+PRECHECKER_MOODLE_REPOSITORY_DEFAULT=https://github.com/moodle/moodle.git
+
 # Path to the local_ci checker inside the container.
 PRECHECKER_CI_DIR="${PRECHECKER_SITEROOT}/local/ci"
 
@@ -46,15 +48,24 @@ PRECHECKER_OPTIONAL_INPUTS=(
     filtering format rebasewarn rebaseerror maxcommitswarn maxcommitserror
 )
 
+# The prechecker clones the branch to check itself, it doesn't use a Moodle checkout (CODEDIR).
+function prechecker_needs_codedir() {
+    return 1
+}
+
 # Prechecker information to be added to the summary.
 function prechecker_to_summary() {
     echo "== Image: ${DOCKER_PHP}"
     echo "== Local CI path: ${LOCAL_CI_PATH}"
-    echo "== Moodlecheck PHPDoc checks: disabled"
     echo "== remote: ${remote}"
     echo "== branch: ${branch}"
     echo "== integrateto: ${integrateto}"
     echo "== issue: ${issue}"
+    echo "== phpdoc (moodlecheck): not run, it needs an installed Moodle site"
+}
+
+function prechecker_to_env_file() {
+    echo NODE_VERSION
 }
 
 # This job type defines the following env variables
@@ -62,6 +73,8 @@ function prechecker_env() {
     env=(
         PRECHECKER_IMAGE
         PRECHECKER_REFERENCE_PATH
+        PRECHECKER_MOODLE_REPOSITORY
+        NODE_VERSION
         remote
         branch
         integrateto
@@ -108,24 +121,42 @@ function prechecker_check() {
         fi
     done
 
+    # issue and integrateto end up in the name of the branch pushed from the host, so keep them to safe characters.
+    for input in issue integrateto; do
+        if [[ ! "${!input}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            exit_error "${input} contains invalid characters: ${!input}"
+        fi
+    done
+    if [[ "${pushremote}" == -* ]]; then
+        exit_error "pushremote must be a git remote, not an option: ${pushremote}"
+    fi
+
     if [[ -z "${LOCAL_CI_PATH}" ]] || [[ ! -d "${LOCAL_CI_PATH}/remote_branch_checker" ]]; then
         exit_error "LOCAL_CI_PATH must be defined and point to a valid moodle-local_ci checkout"
     fi
-    PRECHECKER_INSTALL_DEPENDENCIES=0
-    if [[ ! -f "${LOCAL_CI_PATH}/vendor/bin/phpcs" ]] || [[ ! -f "${LOCAL_CI_PATH}/vendor/autoload.php" ]]; then
-        if [[ ! -f "${LOCAL_CI_PATH}/composer.json" ]]; then
-            exit_error "LOCAL_CI_PATH must contain composer.json when its Composer dependencies are missing"
-        fi
-        PRECHECKER_INSTALL_DEPENDENCIES=1
+    if ! prechecker_local_ci_has_dependencies && [[ ! -f "${LOCAL_CI_PATH}/composer.json" ]]; then
+        exit_error "LOCAL_CI_PATH must contain composer.json when its Composer dependencies are missing"
     fi
+}
+
+# Whether the local_ci checkout already has its Composer dependencies installed.
+function prechecker_local_ci_has_dependencies() {
+    [[ -f "${LOCAL_CI_PATH}/vendor/bin/phpcs" ]] && [[ -f "${LOCAL_CI_PATH}/vendor/autoload.php" ]]
 }
 
 # Prechecker job type config.
 function prechecker_config() {
     # Apply some defaults.
-    PRECHECKER_IMAGE="${PRECHECKER_IMAGE:-moodlehq/prechecker}"
+    PRECHECKER_IMAGE="${PRECHECKER_IMAGE:-${DOCKER_PHP}}"
     DOCKER_PHP="${PRECHECKER_IMAGE}"
+    NODE_VERSION="${NODE_VERSION:-24}"
+    PRECHECKER_MOODLE_REPOSITORY="${PRECHECKER_MOODLE_REPOSITORY:-${PRECHECKER_MOODLE_REPOSITORY_DEFAULT}}"
     EXITCODE=0
+
+    PRECHECKER_INSTALL_DEPENDENCIES=0
+    if ! prechecker_local_ci_has_dependencies; then
+        PRECHECKER_INSTALL_DEPENDENCIES=1
+    fi
 
     # Resolve to absolute paths, as required by docker bind mounts.
     LOCAL_CI_PATH="$(cd "${LOCAL_CI_PATH}" && pwd)"
@@ -155,7 +186,6 @@ function prechecker_setup() {
 
     # The summary module requires moodle-core-copy, which isn't used here, so print our own.
     prechecker_to_summary
-    print_warning "Moodlecheck is skipped; the empty PHPDoc report does not represent a performed check."
 
     echo "== Configuring git."
     docker exec "${WEBSERVER}" install -d -o www-data -g www-data "${PRECHECKER_HOME}"
@@ -166,20 +196,11 @@ function prechecker_setup() {
         echo "== Cloning Moodle using the worker reference repository."
         if ! docker exec -u www-data -e HOME="${PRECHECKER_HOME}" "${WEBSERVER}" \
             git clone -q --reference "${PRECHECKER_REFERENCE_DIR}" --dissociate \
-            https://github.com/moodle/moodle.git "${PRECHECKER_CHECKDIR}"; then
+            "${PRECHECKER_MOODLE_REPOSITORY}" "${PRECHECKER_CHECKDIR}"; then
             print_warning "Reference clone failed; the checker will clone normally."
             docker exec -u www-data "${WEBSERVER}" rm -rf -- "${PRECHECKER_CHECKDIR}"
         fi
     fi
-
-    echo "== Installing moodle-cs globally."
-    docker exec -u www-data -e HOME="${PRECHECKER_HOME}" \
-        -e COMPOSER_HOME="${PRECHECKER_HOME}/composer" \
-        -e COMPOSER_CACHE_DIR=/var/www/.composer "${WEBSERVER}" \
-        bash -e -c '
-            composer config --global --no-interaction allow-plugins.dealerdirect/phpcodesniffer-composer-installer true
-            composer global require --no-interaction --no-progress --prefer-dist moodlehq/moodle-cs
-        '
 
     if [[ "${PRECHECKER_INSTALL_DEPENDENCIES:-0}" == 1 ]]; then
         echo "== Installing local_ci Composer dependencies in an isolated container copy."
@@ -207,6 +228,8 @@ function prechecker_setup() {
 
 # Push the precheck branch (the candidate merged into the base) to pushremote, for inspection.
 # This runs on the host (the Jenkins agent), so it uses the agent's own git/ssh configuration, never the container's.
+# The checker ran code from the candidate (npm, grunt...) in the container, so its repository (config, hooks) is not
+# trusted: only a bundle (plain data) leaves the container, and it's pushed from a fresh repository on the host.
 # The branch is named like the checker used to: <issue>-<integrateto>-<base short sha>-<candidate short sha>.
 function prechecker_push_branch() {
     if [[ -z "${pushremote}" ]]; then
@@ -226,22 +249,29 @@ function prechecker_push_branch() {
     local base candidate
     base="$("${gitexec[@]}" reflog show --format=%H "${precheckbranch}" 2> /dev/null | tail -n 1 | cut -c1-16)"
     candidate="$("${gitexec[@]}" rev-parse --short=16 FETCH_HEAD 2> /dev/null)"
-    if [[ -z "${base}" ]] || [[ -z "${candidate}" ]]; then
+    if [[ ! "${base}" =~ ^[0-9a-f]{16}$ ]] || [[ ! "${candidate}" =~ ^[0-9a-f]{16}$ ]]; then
         print_warning "Could not work out the name of the branch to push to ${pushremote}."
         return 0
     fi
     local pushbranch="${issue}-${integrateto}-${base}-${candidate}"
 
     echo "== Pushing ${precheckbranch} to ${pushremote} as ${pushbranch}."
+    local bundle="${PRECHECKER_HOME}/precheck.bundle"
     local tmpdir
     tmpdir="$(mktemp -d)"
-    if docker cp "${WEBSERVER}":"${PRECHECKER_CHECKDIR}/.git" "${tmpdir}/precheck.git" &&
-        git --git-dir="${tmpdir}/precheck.git" push --force "${pushremote}" "${precheckbranch}:refs/heads/${pushbranch}"; then
+    if "${gitexec[@]}" bundle create -q "${bundle}" "refs/heads/${precheckbranch}" &&
+        docker cp "${WEBSERVER}":"${bundle}" "${tmpdir}/precheck.bundle" &&
+        git init -q --bare "${tmpdir}/push.git" &&
+        git --git-dir="${tmpdir}/push.git" fetch -q --no-tags "${tmpdir}/precheck.bundle" \
+            "refs/heads/${precheckbranch}:refs/heads/${pushbranch}" &&
+        git --git-dir="${tmpdir}/push.git" -c core.hooksPath=/dev/null \
+            push --force -- "${pushremote}" "refs/heads/${pushbranch}:refs/heads/${pushbranch}"; then
         :
     else
         print_warning "Could not push ${pushbranch} to ${pushremote}."
     fi
     rm -rf "${tmpdir}"
+    docker exec "${WEBSERVER}" rm -f -- "${bundle}" > /dev/null 2>&1 || true
 }
 
 # Prechecker job type run.
@@ -251,9 +281,12 @@ function prechecker_run() {
     echo "============================================================================"
 
     # Variables are passed by name (-e VAR) so secrets (githuboauthtoken) don't show in the logs.
+    # phpcmd has no memory limit: phpcs runs out of the default 128M on real branches (and then the cs report is lost).
+    # LOCAL_CI_TESTS_RUNNING is how local_ci skips moodlecheck (phpdoc), which needs an installed Moodle site
+    # (and local/moodlecheck) that this job doesn't have. So phpdoc is not checked, and is reported as passing.
     local envopts=(-e "HOME=${PRECHECKER_HOME}" -e "COMPOSER_HOME=${PRECHECKER_HOME}/composer" \
         -e "WORKSPACE=${PRECHECKER_CHECKDIR}" \
-        -e phpcmd=php -e gitcmd=git -e LOCAL_CI_TESTS_RUNNING=1)
+        -e "phpcmd=php -d memory_limit=-1" -e gitcmd=git -e LOCAL_CI_TESTS_RUNNING=1)
     local input
     for input in "${PRECHECKER_REQUIRED_INPUTS[@]}" "${PRECHECKER_OPTIONAL_INPUTS[@]}" githuboauthtoken; do
         if [[ -n "${!input}" ]]; then
@@ -264,13 +297,21 @@ function prechecker_run() {
     local attempt
     for attempt in 1 2; do
         docker exec -t -u www-data -w "${PRECHECKER_SITEROOT}" "${envopts[@]}" "${WEBSERVER}" \
-            bash -e "${PRECHECKER_CI_DIR}/remote_branch_checker/remote_branch_checker.sh"
+            bash -e -c '
+                validatorjar="/usr/local/node${NODE_VERSION}/lib/node_modules/vnu-jar/build/dist/vnu.jar"
+                if [[ -s "${validatorjar}" ]]; then
+                    export validator="${validatorjar}"
+                fi
+                exec bash -e "$1"
+            ' _ "${PRECHECKER_CI_DIR}/remote_branch_checker/remote_branch_checker.sh"
         EXITCODE=$?
         # Git operation failures (128) are normally transient, retry once.
         if [[ "${EXITCODE}" -ne 128 ]] || [[ "${attempt}" -eq 2 ]]; then
             break
         fi
         echo "git operation failed (exit 128), retrying once in 30s"
+        # The retry replaces the first attempt's output, so keep its errors in the log.
+        docker exec "${WEBSERVER}" cat "${PRECHECKER_CHECKDIR}/work/errors.txt" 2> /dev/null || true
         sleep 30
     done
 
