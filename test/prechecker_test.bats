@@ -194,6 +194,19 @@ prechecker_fake_container() {
     grep -F -- '<--reference> </tmp/precheck-reference> <--dissociate>' "${BATS_TEST_TMPDIR}/docker.log"
     grep -F -- '<rm> <-rf> <--> </tmp/precheck-home/workspace>' "${BATS_TEST_TMPDIR}/docker.log"
     grep -F -- 'composer install --no-interaction --no-progress --prefer-dist' "${BATS_TEST_TMPDIR}/docker.log"
+    # The list of local_ci files is not left in SHAREDDIR (it would be archived with the build).
+    assert [ ! -e "${SHAREDDIR}/prechecker-local-ci-files" ]
+}
+
+@test "setup fails, and cleans up, if the local_ci dependencies can't be installed" {
+    git -C "${LOCAL_CI_PATH}" init -q
+    PRECHECKER_INSTALL_DEPENDENCIES=1
+    docker() { [[ " $* " != *' composer install '* ]]; }
+
+    run prechecker_setup
+    assert_failure
+    assert_output --partial 'Could not install the local_ci Composer dependencies'
+    assert [ ! -e "${SHAREDDIR}/prechecker-local-ci-files" ]
 }
 
 @test "setup uses the mounted checker when its dependencies are installed" {
