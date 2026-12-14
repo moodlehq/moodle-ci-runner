@@ -204,7 +204,10 @@ function prechecker_setup() {
 
     if [[ "${PRECHECKER_INSTALL_DEPENDENCIES:-0}" == 1 ]]; then
         echo "== Installing local_ci Composer dependencies in an isolated container copy."
-        git -C "${LOCAL_CI_PATH}" ls-files -z --cached --others --exclude-standard > "${SHAREDDIR}/prechecker-local-ci-files"
+        # The list of files to copy is only needed here: it's removed afterwards so it doesn't end up in the artifacts.
+        local filelist="${SHAREDDIR}/prechecker-local-ci-files"
+        git -C "${LOCAL_CI_PATH}" ls-files -z --cached --others --exclude-standard > "${filelist}"
+        local status=0
         docker exec -u www-data -e HOME="${PRECHECKER_HOME}" \
             -e COMPOSER_CACHE_DIR=/var/www/.composer "${WEBSERVER}" \
             bash -e -o pipefail -c '
@@ -218,7 +221,11 @@ function prechecker_setup() {
                 fi
                 cd "$2"
                 composer install --no-interaction --no-progress --prefer-dist
-            ' _ "${PRECHECKER_CI_DIR}" "${PRECHECKER_HOME}/local_ci"
+            ' _ "${PRECHECKER_CI_DIR}" "${PRECHECKER_HOME}/local_ci" || status=$?
+        rm -f -- "${filelist}"
+        if [[ "${status}" -ne 0 ]]; then
+            exit_error "Could not install the local_ci Composer dependencies."
+        fi
         PRECHECKER_CI_DIR="${PRECHECKER_HOME}/local_ci"
     fi
 
