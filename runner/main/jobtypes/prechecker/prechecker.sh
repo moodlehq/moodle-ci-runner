@@ -61,7 +61,6 @@ function prechecker_to_summary() {
     echo "== branch: ${branch}"
     echo "== integrateto: ${integrateto}"
     echo "== issue: ${issue}"
-    echo "== phpdoc (moodlecheck): not run, it needs an installed Moodle site"
 }
 
 function prechecker_to_env_file() {
@@ -289,8 +288,6 @@ function prechecker_run() {
 
     # Variables are passed by name (-e VAR) so secrets (githuboauthtoken) don't show in the logs.
     # phpcmd has no memory limit: phpcs runs out of the default 128M on real branches (and then the cs report is lost).
-    # LOCAL_CI_TESTS_RUNNING is how local_ci skips moodlecheck (phpdoc), which needs an installed Moodle site
-    # (and local/moodlecheck) that this job doesn't have. So phpdoc is not checked, and is reported as passing.
     local envopts=(-e "HOME=${PRECHECKER_HOME}" -e "COMPOSER_HOME=${PRECHECKER_HOME}/composer" \
         -e "WORKSPACE=${PRECHECKER_CHECKDIR}" \
         -e "phpcmd=php -d memory_limit=-1" -e gitcmd=git -e LOCAL_CI_TESTS_RUNNING=1)
