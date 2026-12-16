@@ -41,6 +41,7 @@ Every job/module uses its name as a prefix for all stage functions. A job named 
 | `phpunit_teardown` | Optional | Cleanup; runs after `_run` via trap |
 | `phpunit_to_env_file` | Optional | Variables to write to Docker env file |
 | `phpunit_to_summary` | Optional | Variables to print in run summary |
+| `phpunit_needs_codedir` | Optional (jobs only) | Return 1 when the job doesn't test a Moodle checkout (`CODEDIR` defaults to `WORKSPACE` and is not required to exist). Called by `run.sh` before `run()` |
 
 Modules follow the same API **except** they have no `_run` or `_modules` functions.
 
@@ -64,6 +65,8 @@ Module names with hyphens (e.g., `docker-php`) use the hyphen in function names 
 | `WEBSERVER` | `docker-php` module | Container name for the PHP/Apache container |
 | `EXITCODE` | Each job | Accumulated exit code; runner exits with this value |
 | `MOODLE_BRANCH` | `moodle-branch` module | `$branch` parsed from `CODEDIR/public/version.php`, falling back to `CODEDIR/version.php` on pre-`public/` layouts |
+
+Jobs can append extra `docker run` arguments for the PHP container (e.g. `-v src:dest:ro` bind mounts) to the `DOCKER_PHP_MOUNTS` array in their `_config`; `docker-php_config` resets it.
 
 Variables passed to containers are declared in the job's `_to_env_file()` function; the `env` module writes them to `ENVIROPATH` during setup.
 
